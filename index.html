@@ -374,18 +374,22 @@ function corners(s,first){
 
 /* ---------- scene controller ---------- */
 const A=[0,.45,.79,1],NEAR=[.15,.16,.12,.09];
-let PV=0,cur=0,from=0,t0=0,dur=0,moving=false,lock=Infinity,entered=0,blobOn=false,barsDone=true,panelOpen=false;
+const MORPH=2.2; /* bubble playback speed: icons land ~2.4s after entry */
+let pendingSrc=null,queued=null,PV=0,cur=0,from=0,t0=0,dur=0,moving=false,lock=Infinity,entered=0,blobOn=false,barsDone=true,panelOpen=false;
 $('.dash').innerHTML=A.map((_,i)=>`<button data-go="${i}" aria-label="Scene ${i+1}"></button>`).join('');
 const dashes=()=>$$('.dash button').forEach((b,i)=>b.setAttribute('aria-current',i===cur));dashes();
 const bv=$('#blob video'),lv=$('#logo video');
 const play=v=>{if(!REC&&v.paused)v.play().catch(()=>{})},stop=v=>{if(!v.paused)v.pause()};
 function go(n){
   const now=performance.now();
-  if(n<0||n>3||n===cur||now<lock||panelOpen)return;
+  if(n<0||n>3||n===cur||panelOpen)return;
+  /* scrolls made while the bubble finishes are remembered, not dropped */
+  if(now<lock){if(cur===2&&!moving)queued=n;return}
+  queued=null;
   dur=CALM?500:Math.abs(n-cur)>1?2200:1700;
-  from=PV;cur=n;t0=now;moving=true;lock=now+dur+150+(n===2?5400:0);
+  from=PV;cur=n;t0=now;moving=true;lock=now+dur+150+(n===2?1500:0);
   $$('.hs').forEach(h=>spot(h,false));
-  if(n===2){blobOn=false;entered=0;stop(bv);bv.currentTime=0}
+  if(n===2){blobOn=false;entered=0;stop(bv);if(pendingSrc){bv.src=URL.createObjectURL(pendingSrc);pendingSrc=null}bv.currentTime=0;bv.playbackRate=MORPH}
   if(n===3)barsDone=false;
   dashes();corners(n);
 }
@@ -409,6 +413,7 @@ function frame(now){
   /* behind the open panel the page holds still, so the blur is not recomputed every frame */
   if(panelOpen&&!moving&&cur!==2&&hue===hueTo){stop(tv);stop(lv);E.cur.style.transform=curAt=`translate(${cx}px,${cy}px)`;return}
   if(moving){const t=clamp((now-t0)/dur),e=t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;PV=lerp(from,A[cur],e);if(t>=1){PV=A[cur];moving=false}}
+  if(queued!==null&&now>=lock){const q=queued;queued=null;go(q)}
   const p1=seg(PV,0,A[1]),p2=seg(PV,A[1],A[2]),p3=seg(PV,A[2],1);
   const k=1-Math.pow(.92,dt*60);sx+=(mx-sx)*k;sy+=(my-sy)*k;
 
@@ -441,8 +446,10 @@ function frame(now){
   const qi=seg(p2,.55,1),qo=seg(p3,0,.45);show(E.quick,qi>0&&qo<1);E.quick.style.clipPath=`inset(${100*qo}% ${100*(1-qi)}% 0 0)`;
   if(cur===2){
     if(!entered&&(bin>.1&&p3<.6)){entered=now;recB=0;play(bv)}
-    if(REC&&entered&&bv.duration){recB=Math.min(recB+dt,bv.duration-.05);seek(bv,recB)}
-    if(entered&&!blobOn&&(bv.currentTime>=3.7||now-entered>5600))blobOn=true;
+    /* the download finished while we were waiting on a stalled stream: swap it in */
+    if(pendingSrc&&bv.readyState<3){const c=bv.currentTime;bv.src=URL.createObjectURL(pendingSrc);pendingSrc=null;bv.currentTime=c;bv.playbackRate=MORPH;play(bv)}
+    if(REC&&entered&&bv.duration){recB=Math.min(recB+dt*MORPH,bv.duration-.05);seek(bv,recB)}
+    if(entered&&!blobOn&&(bv.currentTime>=3.7||now-entered>9000))blobOn=true;
   }else blobOn=false;
   on(E.facts,blobOn);
 
@@ -464,7 +471,8 @@ addEventListener('wheel',ev=>{
   if(ev.ctrlKey||panelOpen)return;ev.preventDefault();
   const now=performance.now();
   /* swallow inertia: events that continue the gesture which started the last move */
-  if(now<lock||now-tail<140){tail=now;acc=0;return}
+  const settled=now-(t0+dur);
+  if(moving||(settled<550&&now-tail<140)){tail=now;acc=0;return}
   if(now-wheelAt>250)acc=0;wheelAt=now;
   acc+=ev.deltaY*(ev.deltaMode===1?16:ev.deltaMode===2?innerHeight:1);
   if(Math.abs(acc)>40){const s=Math.sign(acc);acc=0;tail=now;go(cur+s)}
@@ -531,8 +539,10 @@ addEventListener('resize',size);
 let started=false;
 function start(){if(started)return;started=true;body.classList.add('go');setTimeout(()=>corners(0,true),700);lock=performance.now()+1700;
   /* the other two videos wait for the turntable so they do not compete for bandwidth */
-  const rest=()=>[bv,lv].forEach(v=>{if(v.preload==='none'){v.preload='auto';v.load()}});
-  tv.readyState>=4?rest():tv.addEventListener('canplaythrough',rest,{once:true});setTimeout(rest,2200);
+  const rest=()=>{if(lv.preload==='none'){lv.preload='auto';lv.load()}};
+  /* bubble first and in full: its timed morph must never pause to buffer */
+  fetch(bv.src,{priority:'high'}).then(r=>r.ok?r.blob():Promise.reject()).then(b=>{if(!entered)bv.src=URL.createObjectURL(b);else pendingSrc=b}).catch(()=>{bv.preload='auto';bv.load()}).finally(rest);
+  setTimeout(rest,6000);
   /* decode ahead so the first reveal does not hitch */
   setTimeout(()=>[$('#dimg img'),$('#quick img')].forEach(i=>i.decode?.().catch(()=>{})),1500)}
 requestAnimationFrame(frame);
